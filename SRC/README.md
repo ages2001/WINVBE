@@ -1260,11 +1260,12 @@ the adapter box of WINVBECF and, if possible, a `Debug=1` log.
 ## Test programs
 
 The `TEST` folder holds Win32 programs (Windows 95 and NT 3.51 or later;
-DDTEST/D3DTEST need DirectX, NT 4.0 SP3 or later). Each writes a report
+DDTEST/D3DTEST need DirectX, NT 4.0 SP3 or later). Most write a report
 (`DDTEST.TXT` etc.) next to the program.
 
 | Program | Test |
 |---|---|
+| `FHDTEST` | On Windows 2000 and later, try 1920x1080 at 60 Hz and the current colour depth for ten seconds, then restore the previous mode. The test leaves saved display settings unchanged. Build it with `sh test/build32.sh` from `SRC`. |
 | `DDTEST [w h bpp [seconds [1]]]` | DirectDraw full screen: flip chain in video memory, locks, vertical blank, palette (1 = 3D-capable flip chain) |
 | `D3DTEST [w h bpp [seconds]]` | Direct3D 7, rotating triangle in a flip chain in video memory (HAL or RGB device) with a Z buffer; colours, Z, blending and a texture read back (`checks: n failed`) |
 | `D3D6TEST [w h bpp]` | Direct3D 6 (`IDirect3D3`, what Windows 98 SE's DirectX 6.1 offers): HAL device, viewport, Gouraud triangle, a texture through `IDirect3DTexture2`, read back |

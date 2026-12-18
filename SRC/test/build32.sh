@@ -1,8 +1,9 @@
 #!/bin/sh
-# build32.sh : DirectDraw / Direct3D / DCI / OpenGL / GDI test programs, DBGRUN (mingw-w64, no C runtime)
+# build32.sh : DirectDraw / Direct3D / DCI / OpenGL / GDI test programs, FHDTEST, DBGRUN (mingw-w64, no C runtime)
 set -e
 cd "$(dirname "$0")"
 CC="i686-w64-mingw32-gcc -Os -march=i486 -mwindows -nostdlib -nostartfiles -e _start@0 -s -Wall"
+$CC misc/fhdtest.c -o misc/fhdtest.exe -luser32 -lkernel32
 $CC dd/ddtest.c   -o dd/ddtest.exe   -lddraw -luser32 -lgdi32 -lkernel32 -ldxguid
 $CC dd/dcitest.c  -o dd/dcitest.exe  -luser32 -lkernel32
 $CC dd/yuvtest.c  -o dd/yuvtest.exe  -lddraw -luser32 -lgdi32 -lkernel32 -ldxguid
