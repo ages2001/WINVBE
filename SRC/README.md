@@ -932,7 +932,8 @@ miniport: `Services\winvbe\Device0` on NT 3.x - 2000,
 | `WinVbe.Rotate` | 0, 90, 180, 270 (clockwise) |
 | `WinVbe.Scale` | 0 off, 1 small modes scaled with the aspect kept, 2 full screen |
 | `WinVbe.Shadow` | 0 automatic (real cards), 1 on, 2 off |
-| `WinVbe.Int10` | video BIOS calls (32-bit NT): 0 automatic - the first calls go through the x86 emulator, a BIOS that uses privileged instructions (or Intel graphics of Skylake and later) stays there, any other uses Windows' virtual 8086 mode; 1 Windows only; 2 the emulator always |
+| `WinVbe.Int10` | 32-bit NT video BIOS calls. 0 probes with the x86 emulator and normally returns to Windows' virtual 8086 mode. Privileged BIOS instructions, Intel Skylake or later, and selecting a Sandy Bridge OEM mode require the emulator. 1 uses Windows only. 2 always uses the emulator. |
+| `WinVbe.Patch915` | Intel video BIOS patch command. The default is `AUTO`. Set to `OFF` to disable the patch. |
 | `WinVbe.Gamma`, `WinVbe.Brightness`, `WinVbe.Contrast` | 1/100 (100 = 1.0); -100 .. 100 stored + 1000; percent |
 | `WinVbe.Lut` | REG_BINARY 768: the red, green and blue tables WINVBECF makes from the three above |
 
@@ -1070,6 +1071,24 @@ Setup is automatic and happens only on PCs whose BIOS it can patch:
   default, the *915 patch* box of WINVBECF).
 
 WINVBECF shows the result in its adapter box (*915 patch: ...*).
+
+**Sandy Bridge mobile (experimental).** The 32-bit NT `WINVBE.SYS` supports
+host bridge `8086:0104` with Intel graphics `0106`, `0116` or `0126` and a
+compatible Intel video BIOS. An initial build was tested at 1920x1080 on
+a ThinkPad W520 running Windows 2000. This feature is limited to the NT
+miniport and excludes the optional `VGA.SYS` replacement.
+
+Build the driver with `sh nt/build.sh` from `SRC`. In WINVBECF leave
+*915 patch* at `AUTO` and *Features > Video BIOS calls* at *Automatic*.
+Restart after changing these settings.
+
+If the digital panel's native 60 Hz mode is missing, the driver copies its
+first EDID timing into a free OEM mode in a private copy of the video BIOS.
+The driver checks the Intel mode table against VBT block 20 and asks VBE
+4F01h which colour depths have a usable linear frame buffer. Selecting an
+added mode switches BIOS calls to the x86 emulator. The patch leaves the
+physical BIOS and chipset memory permissions alone. To disable it, select
+an original mode, set *915 patch* to `OFF` and restart.
 
 `915PATCH.VXD` can also be set up by hand, e.g. on Windows ME (no MS-DOS
 mode) or Windows 3.1/WfW in 386 enhanced mode:
@@ -1503,8 +1522,10 @@ stress run.
   instructions there (MOV CRn, LGDT/LIDT, RDMSR/WRMSR, protected mode), or
   Intel graphics of Skylake and later (by PCI ID), stays in it; any other
   BIOS goes back to Windows' calls. A failed VBE call or mode set in V86 mode
-  also switches. 1 = Windows only, 2 = always the emulator. WINVBECF:
-  *Features* - *Video BIOS calls*.
+  also switches. Selecting a Sandy Bridge OEM mode switches to the
+  emulator so the BIOS sees the private copy of its mode table.
+  1 = Windows only, 2 = always the emulator. See *Features* -
+  *Video BIOS calls* in WINVBECF.
 - Verified in QEMU with `tools/skl-vga` (Intel 8086:1912 look-alike: 64-bit
   BARs, frame buffer in the aperture BAR, registers through the I/O BAR, a
   video BIOS using unreal mode): Windows 2000 and NT 3.1 start in

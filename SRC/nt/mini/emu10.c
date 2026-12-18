@@ -69,6 +69,7 @@ typedef struct {
     UCHAR *low;                 /* 0 - 9FFFF, private */
     UCHAR *vga;                 /* A0000 - BFFFF, physical */
     UCHAR *rom;                 /* C0000 - FFFFF, physical */
+    UCHAR *vbios;               /* optional private copy of C0000 - CFFFF */
     struct { ULONG base; UCHAR *va; } win[NWIN];
     ULONG next;
     int fault;
@@ -91,6 +92,11 @@ static UCHAR *where(EMU *m, ULONG a, ULONG n, int *dev)
     if (a + n <= LOWSIZE) return m->low + a;
     *dev = 1;
     if (a >= 0xA0000 && a + n <= 0xC0000) return m->vga ? m->vga + (a - 0xA0000) : NULL;
+    if (m->vbios && a >= 0xC0000 && a < 0xD0000) {
+        *dev = 0;
+        if (a + n > 0xD0000) return NULL;     /* split across the boundary */
+        return m->vbios + (a - 0xC0000);
+    }
     if (a >= 0xC0000 && a + n <= 0x100000) return m->rom ? m->rom + (a - 0xC0000) : NULL;
     if (a < 0x100000) return NULL;
     b = a & ~0xFFFFUL;
@@ -215,6 +221,23 @@ static int code_check(x86emu_t *e)
 int emu_priv(void *h) { return h ? ((EMU *)h)->priv : 0; }
 void emu_clear_priv(void *h) { if (h) ((EMU *)h)->priv = 0; }
 
+UCHAR *emu_copy_vbios(void *h)
+{
+    EMU *m = h;
+    if (!m->vbios) {
+        m->vbios = ExAllocatePool(WvbNonPagedPool, 0x10000);
+        if (m->vbios) memcpy(m->vbios, m->rom, 0x10000);
+    }
+    return m->vbios;
+}
+
+void emu_drop_vbios(void *h)
+{
+    EMU *m = h;
+    if (m->vbios) ExFreePool(m->vbios);
+    m->vbios = NULL;
+}
+
 void emu_destroy(void *h)
 {
     EMU *m = h;
@@ -224,6 +247,7 @@ void emu_destroy(void *h)
     for (i = 0; i < NWIN; i++)
         if (m->win[i].va) MmUnmapIoSpace(m->win[i].va, 0x10000);
     if (m->vga) MmUnmapIoSpace(m->vga, 0x20000);
+    emu_drop_vbios(m);
     if (m->rom) MmUnmapIoSpace(m->rom, 0x40000);
     if (m->low) ExFreePool(m->low);
     ExFreePool(m);

@@ -12,7 +12,8 @@
  *
  * The emulated machine: a private copy of the first 640 KB (interrupt
  * vectors, BIOS data area and EBDA from physical memory), the VGA memory
- * A0000-BFFFF and the ROMs C0000-FFFFF as they are in physical memory,
+ * A0000-BFFFF and the ROMs C0000-FFFFF as they are in physical memory
+ * (except an optional private copy of the video BIOS),
  * memory above 1 MB (memory-mapped registers) mapped on demand, and the
  * real I/O ports.
  */
@@ -30,6 +31,9 @@ typedef struct {
 /* the emulator, or NULL (no memory, or the physical memory not mapped) */
 void *emu_create(void);
 void emu_destroy(void *h);
+/* Redirect C000:0000-FFFF to a writable private copy, or undo it. */
+unsigned char *emu_copy_vbios(void *h);
+void emu_drop_vbios(void *h);
 /* INT n with the registers; 1 = the BIOS returned (IRET), 0 = it did not
    (an exception, an endless loop, too many instructions) */
 int emu_int(void *h, unsigned char n, EMUREGS *r);
