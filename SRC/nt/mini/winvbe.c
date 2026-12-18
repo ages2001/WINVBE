@@ -820,9 +820,82 @@ static void copy_rmstr(DEVEXT *dx, char *d, int room, ULONG farptr)
     }
 }
 
+static void gather_modes(DEVEXT *dx, const USHORT *list, ULONG nlist)
+{
+    UCHAR mi[256];
+    ULONG i;
+    RM r;
+    for (i = 0; i < nlist && dx->nmodes < WVB_MAXMODES; i++) {
+        MODE md;
+        USHORT attr;
+        UCHAR bpp, model;
+        ULONG j, pitch;
+        memset(mi, 0, sizeof(mi));
+        memset(&r, 0, sizeof(r));
+        r.eax = 0x4F01; r.ecx = list[i]; r.usebuf = 1;
+        if (!int10(dx, &r, mi, 0, 256) || (USHORT)r.eax != 0x004F) continue;
+        attr = *(USHORT *)mi;
+        bpp = mi[0x19]; model = mi[0x1B];
+        if ((attr & 0x11) != 0x11) continue;          /* supported, graphics */
+        memset(&md, 0, sizeof(md));
+        md.vbe = list[i];
+        md.w = *(USHORT *)(mi + 0x12);
+        md.h = *(USHORT *)(mi + 0x14);
+        md.phys = *(ULONG *)(mi + 0x28);
+        md.attr_vga = (attr & 0x20) ? 0 : 1;
+        pitch = *(USHORT *)(mi + 0x10);
+        if (md.w < 640 || md.h < 480) continue;
+        if ((attr & 0x80) && md.phys && dx->access != 2) {
+            if (dx->vbever >= 0x300 && *(USHORT *)(mi + 0x32)) pitch = *(USHORT *)(mi + 0x32);
+        } else {
+            /* no linear frame buffer (VBE 1.2, ISA/VL-Bus cards, or
+               WinVbe.Access=2): window A or B at A000h, writable */
+            UCHAR wa = mi[2], wb = mi[3];
+            USHORT gran = *(USHORT *)(mi + 4), wsz = *(USHORT *)(mi + 6);
+            if (dx->access == 1 || (attr & 0x40)) continue;
+            if ((wa & 5) == 5 && *(USHORT *)(mi + 8) == 0xA000) md.win = 0;
+            else if ((wb & 5) == 5 && *(USHORT *)(mi + 10) == 0xA000) md.win = 1;
+            else continue;
+            if (wsz > 64) wsz = 64;
+            if (!gran || !wsz || gran > wsz || (64 % gran)) continue;
+            md.banked = 1;
+            md.gran_kb = gran;
+            md.winsz_kb = wsz;
+            md.phys = 0xA0000;
+        }
+        if (bpp == 8 && model == 4) {
+            md.bpp = 8; md.Bpp = 1;
+        } else if (model == 6 && (bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32)) {
+            const UCHAR *mk = (dx->vbever >= 0x300 && mi[0x36]) ? mi + 0x36 : mi + 0x1F;
+            md.rbits = mk[0]; md.rpos = mk[1]; md.gbits = mk[2]; md.gpos = mk[3];
+            md.bbits = mk[4]; md.bpos = mk[5];
+            if (bpp == 16 && md.gbits == 5) bpp = 15;
+            if (bpp == 15 && !md.rbits) { md.rbits = md.gbits = md.bbits = 5; md.rpos = 10; md.gpos = 5; }
+            if (bpp == 16 && !md.rbits) { md.rbits = md.bbits = 5; md.gbits = 6; md.rpos = 11; md.gpos = 5; }
+            if (bpp >= 24 && !md.rbits) { md.rbits = md.gbits = md.bbits = 8; md.rpos = 16; md.gpos = 8; }
+            md.bpp = bpp; md.Bpp = (UCHAR)((bpp + 7) / 8);
+        } else
+            continue;
+        if (!pitch) pitch = md.w * md.Bpp;
+        md.pitch = pitch;
+        if (dx->memkb && (pitch * md.h + 1023) / 1024 > dx->memkb) continue;
+        for (j = 0; j < dx->nmodes; j++)
+            if (dx->modes[j].w == md.w && dx->modes[j].h == md.h && dx->modes[j].bpp == md.bpp) break;
+        md.hzmask = hz_mask(dx, &md);
+        if (j < dx->nmodes) {
+            /* the same mode with a linear frame buffer is better */
+            if (!dx->modes[j].banked || md.banked) continue;
+            dx->modes[j] = md;
+        } else
+            dx->modes[dx->nmodes++] = md;
+        dbg(" mode %x %ux%ux%u pitch=%u %s=%x gran=%uK hz=%x\n", md.vbe, md.w, md.h, md.bpp, md.pitch,
+            md.banked ? "window" : "lfb", md.phys, md.gran_kb, md.hzmask);
+    }
+}
+
 static void gather(DEVEXT *dx)
 {
-    UCHAR vi[512], mi[256];
+    UCHAR vi[512];
     USHORT list[256];
     ULONG nlist = 0, i;
     RM r;
@@ -901,72 +974,7 @@ static void gather(DEVEXT *dx)
         }
     }
     dx->nmodes = 0;
-    for (i = 0; i < nlist && dx->nmodes < WVB_MAXMODES; i++) {
-        MODE md;
-        USHORT attr;
-        UCHAR bpp, model;
-        ULONG j, pitch;
-        memset(mi, 0, sizeof(mi));
-        memset(&r, 0, sizeof(r));
-        r.eax = 0x4F01; r.ecx = list[i]; r.usebuf = 1;
-        if (!int10(dx, &r, mi, 0, 256) || (USHORT)r.eax != 0x004F) continue;
-        attr = *(USHORT *)mi;
-        bpp = mi[0x19]; model = mi[0x1B];
-        if ((attr & 0x11) != 0x11) continue;          /* supported, graphics */
-        memset(&md, 0, sizeof(md));
-        md.vbe = list[i];
-        md.w = *(USHORT *)(mi + 0x12);
-        md.h = *(USHORT *)(mi + 0x14);
-        md.phys = *(ULONG *)(mi + 0x28);
-        md.attr_vga = (attr & 0x20) ? 0 : 1;
-        pitch = *(USHORT *)(mi + 0x10);
-        if (md.w < 640 || md.h < 480) continue;
-        if ((attr & 0x80) && md.phys && dx->access != 2) {
-            if (dx->vbever >= 0x300 && *(USHORT *)(mi + 0x32)) pitch = *(USHORT *)(mi + 0x32);
-        } else {
-            /* no linear frame buffer (VBE 1.2, ISA/VL-Bus cards, or
-               WinVbe.Access=2): window A or B at A000h, writable */
-            UCHAR wa = mi[2], wb = mi[3];
-            USHORT gran = *(USHORT *)(mi + 4), wsz = *(USHORT *)(mi + 6);
-            if (dx->access == 1 || (attr & 0x40)) continue;
-            if ((wa & 5) == 5 && *(USHORT *)(mi + 8) == 0xA000) md.win = 0;
-            else if ((wb & 5) == 5 && *(USHORT *)(mi + 10) == 0xA000) md.win = 1;
-            else continue;
-            if (wsz > 64) wsz = 64;
-            if (!gran || !wsz || gran > wsz || (64 % gran)) continue;
-            md.banked = 1;
-            md.gran_kb = gran;
-            md.winsz_kb = wsz;
-            md.phys = 0xA0000;
-        }
-        if (bpp == 8 && model == 4) {
-            md.bpp = 8; md.Bpp = 1;
-        } else if (model == 6 && (bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32)) {
-            const UCHAR *mk = (dx->vbever >= 0x300 && mi[0x36]) ? mi + 0x36 : mi + 0x1F;
-            md.rbits = mk[0]; md.rpos = mk[1]; md.gbits = mk[2]; md.gpos = mk[3];
-            md.bbits = mk[4]; md.bpos = mk[5];
-            if (bpp == 16 && md.gbits == 5) bpp = 15;
-            if (bpp == 15 && !md.rbits) { md.rbits = md.gbits = md.bbits = 5; md.rpos = 10; md.gpos = 5; }
-            if (bpp == 16 && !md.rbits) { md.rbits = md.bbits = 5; md.gbits = 6; md.rpos = 11; md.gpos = 5; }
-            if (bpp >= 24 && !md.rbits) { md.rbits = md.gbits = md.bbits = 8; md.rpos = 16; md.gpos = 8; }
-            md.bpp = bpp; md.Bpp = (UCHAR)((bpp + 7) / 8);
-        } else
-            continue;
-        if (!pitch) pitch = md.w * md.Bpp;
-        md.pitch = pitch;
-        if (dx->memkb && (pitch * md.h + 1023) / 1024 > dx->memkb) continue;
-        for (j = 0; j < dx->nmodes; j++)
-            if (dx->modes[j].w == md.w && dx->modes[j].h == md.h && dx->modes[j].bpp == md.bpp) break;
-        md.hzmask = hz_mask(dx, &md);
-        if (j < dx->nmodes) {
-            /* the same mode with a linear frame buffer is better */
-            if (!dx->modes[j].banked || md.banked) continue;
-            dx->modes[j] = md;
-        } else
-            dx->modes[dx->nmodes++] = md;
-        dbg(" mode %x %ux%ux%u pitch=%u %s=%x gran=%uK hz=%x\n", md.vbe, md.w, md.h, md.bpp, md.pitch,
-            md.banked ? "window" : "lfb", md.phys, md.gran_kb, md.hzmask);
-    }
+    gather_modes(dx, list, nlist);
     /* Bochs/QEMU/VirtualBox (DISPI): the adapter sets any size, so offer
        the monitor's native size and the common large ones the BIOS list
        stops short of (ultrawide 21:9 and 32:9, 4K, 5K, 8K) */
