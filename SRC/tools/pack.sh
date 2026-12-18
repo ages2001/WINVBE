@@ -11,9 +11,11 @@ cp README.md LICENSE $ST/
 cp gl/MESA-LICENSE.TXT $ST/MESA.TXT
 cp nt/mini/x86emu/LICENSE $ST/X86EMU.TXT
 mkdir -p $ST/docs/images; cp docs/images/*.png $ST/docs/images/
-[ -f test/dd/ddtest.exe ] || sh test/build32.sh
+if [ ! -f test/dd/ddtest.exe ] || [ ! -f test/misc/fhdtest.exe ]; then
+    sh test/build32.sh
+fi
 mkdir -p $ST/TEST
-for f in dd/ddtest dd/dcitest dd/yuvtest dd/ddgbl dd/gamtest d3d/d3dtest d3d/d3d6test d3d/gltest gdi32/w32gdi gdi32/dbgrun; do
+for f in dd/ddtest dd/dcitest dd/yuvtest dd/ddgbl dd/gamtest d3d/d3dtest d3d/d3d6test d3d/gltest gdi32/w32gdi gdi32/dbgrun misc/fhdtest; do
     cp test/$f.exe $ST/TEST/$(basename $f | tr a-z A-Z).EXE
 done
 cp test/misc/scrollb.exe $ST/TEST/SCROLLB.EXE
@@ -86,17 +88,18 @@ cp cfg/*.c cfg/*.h cfg/*.rc cfg/*.ico cfg/*.asm cfg/*.lnk cfg/build.sh $S/cfg/
 cp patch/*.c patch/*.h patch/*.asm patch/build.sh $S/patch/
 cp hosttest/*.c hosttest/*.h hosttest/build.sh $S/hosttest/
 cp test/gditest.c test/build.sh $S/test/
-mkdir -p $S/test/dd $S/test/d3d $S/test/gdi32
+mkdir -p $S/test/dd $S/test/d3d $S/test/gdi32 $S/test/misc
 cp test/build32.sh $S/test/
 cp test/dd/*.c $S/test/dd/
 cp test/d3d/*.c $S/test/d3d/
 cp test/gdi32/*.c $S/test/gdi32/
+cp test/misc/*.c $S/test/misc/
 cp tools/*.py tools/*.c tools/pack.sh $S/tools/
 cp res/* $S/res/
 cp vxd/*.asm vxd/*.c vxd/*.s vxd/*.ld vxd/build.sh $S/vxd/; cp tools/pe2flat.py tools/mkvxd32.py $S/tools/ 2>/dev/null || true
 cp nt/build.sh $S/nt/
 cp nt/mini/*.c nt/mini/*.h nt/mini/*.rc $S/nt/mini/; cp -r nt/mini/x86emu $S/nt/mini/;
-mkdir -p $S/tools/skl-vga $S/test/misc; cp tools/skl-vga/* $S/tools/skl-vga/; cp test/misc/scrollb.c $S/test/misc/; cp nt/disp/*.c nt/disp/*.h nt/disp/*.rc $S/nt/disp/; cp nt/common/*.h $S/nt/common/
+mkdir -p $S/tools/skl-vga; cp tools/skl-vga/* $S/tools/skl-vga/; cp nt/disp/*.c nt/disp/*.h nt/disp/*.rc $S/nt/disp/; cp nt/common/*.h $S/nt/common/
 cp nt/cfg/*.c nt/cfg/*.h nt/cfg/*.rc $S/nt/cfg/; cp nt/lib/*.def $S/nt/lib/; cp nt/inf/*.py $S/nt/inf/
 cp nt/tools/*.py nt/tools/*.c $S/nt/tools/
 cp dist/WIN1X/PATCH1X.BAT $S/dist/WIN1X/; cp dist/WIN2X/PREP2X.BAT $S/dist/WIN2X/

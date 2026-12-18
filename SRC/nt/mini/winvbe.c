@@ -10,8 +10,8 @@
  *     Windows 2000 and later (x86 V86 mode, x64 BIOS emulator).
  * The VBE modes with a linear frame buffer are offered to the display
  * driver WINVBE.DLL; refresh rates use VBE 3.0 CRTC timings.
- * The 915PATCH of WINVBE (Intel 830...G45 video BIOS mode table) is built
- * in: it runs before the VBE mode list is read (WinVbe.Patch915).
+ * WinVbe.Patch915 patches older Intel BIOSes before enumeration. Sandy
+ * Bridge mobile uses an OEM mode in a private emulator copy afterwards.
  */
 #include <ntdef.h>
 #include <ddk/miniport.h>
@@ -24,6 +24,7 @@
 #include "../../drv/edidx.h"
 #ifdef _X86_
 #include "emu10.h"
+#include "snb.h"
 #endif
 
 /* i915core.c works on a BIOS image through plain pointers here */
@@ -106,6 +107,7 @@ typedef struct {
     USHORT gran_kb, winsz_kb;
     UCHAR  planar;              /* VGA mode 12h, 640x480 in 16 colours (VGA.DLL) */
     UCHAR  dispi;               /* not in the BIOS list: set through the Bochs DISPI registers */
+    UCHAR  snb;                 /* OEM mode in the emulator's private video BIOS */
 } MODE;
 
 typedef struct {
@@ -293,10 +295,7 @@ static int emu_start(DEVEXT *dx, const char *why)
 
 static int int10(DEVEXT *dx, RM *r, void *buf, ULONG inlen, ULONG outlen);
 
-/* Intel graphics of Skylake (6th generation) and later: their video BIOS
-   reaches its registers in "unreal" mode, which cannot run in virtual
-   8086 mode (Windows 2000 stops with 0x0000000A in the attempt) */
-static int intel_unreal_bios(DEVEXT *dx)
+static USHORT intel_display_device(DEVEXT *dx)
 {
     ULONG id = dx->pcicfg[0], cls = dx->pcicfg[2];
     USHORT ven, dev;
@@ -308,6 +307,15 @@ static int intel_unreal_bios(DEVEXT *dx)
     }
     ven = (USHORT)(id & 0xFFFF); dev = (USHORT)(id >> 16);
     if (ven != 0x8086 || (cls >> 24) != 0x03) return 0;
+    return dev;
+}
+
+/* Intel graphics of Skylake (6th generation) and later: their video BIOS
+   reaches its registers in "unreal" mode, which cannot run in virtual
+   8086 mode (Windows 2000 stops with 0x0000000A in the attempt) */
+static int intel_unreal_bios(DEVEXT *dx)
+{
+    USHORT dev = intel_display_device(dx);
     switch (dev >> 8) {
     case 0x19:              /* Skylake */
     case 0x59:              /* Kaby Lake */
@@ -617,7 +625,7 @@ static void patch_cmd(DEVEXT *dx, VBMAP *m, const WCHAR *p)
     }
 }
 
-static void patch915(DEVEXT *dx)
+static void patch915(DEVEXT *dx, int *snb)
 {
     PHYSICAL_ADDRESS pa;
     UCHAR *bios;
@@ -634,6 +642,16 @@ static void patch915(DEVEXT *dx)
     if (!*p || wmatch(&p, "OFF")) { sfmt(r, rs, "off"); return; }
     id = pci_rd32(0);
     if ((USHORT)id != 0x8086) { sfmt(r, rs, "no Intel chipset (%04X:%04X)", (USHORT)id, (USHORT)(id >> 16)); return; }
+#if defined(_X86_) && !defined(VGAREPL)
+    /* 00:00.0 is the host bridge. This BIOS needs no PAM writes. Defer
+       until we know the stock modes. Keep the VGA.SYS replacement on
+       those modes because it selects the native size automatically. */
+    if (id == 0x01048086UL) {
+        *snb = 1;
+        sfmt(r, rs, "Sandy Bridge: no VBE");
+        return;
+    }
+#endif
     for (i = 0; i915_chips[i].name; i++)
         if (i915_chips[i].id == (USHORT)(id >> 16)) { c = i; break; }
     if (c < 0) { sfmt(r, rs, "chipset 8086:%04X not supported", (USHORT)(id >> 16)); return; }
@@ -820,14 +838,160 @@ static void copy_rmstr(DEVEXT *dx, char *d, int room, ULONG farptr)
     }
 }
 
+static void gather_modes(DEVEXT *dx, const USHORT *list, ULONG nlist, int snb)
+{
+    UCHAR mi[256];
+    ULONG i;
+    RM r;
+    for (i = 0; i < nlist && dx->nmodes < WVB_MAXMODES; i++) {
+        MODE md;
+        USHORT attr;
+        UCHAR bpp, model;
+        ULONG j, pitch;
+        memset(mi, 0, sizeof(mi));
+        memset(&r, 0, sizeof(r));
+        r.eax = 0x4F01; r.ecx = list[i]; r.usebuf = 1;
+        if (!int10(dx, &r, mi, 0, 256) || (USHORT)r.eax != 0x004F) continue;
+        attr = *(USHORT *)mi;
+        bpp = mi[0x19]; model = mi[0x1B];
+        if ((attr & 0x11) != 0x11) continue;          /* supported, graphics */
+        memset(&md, 0, sizeof(md));
+        md.vbe = list[i];
+        md.w = *(USHORT *)(mi + 0x12);
+        md.h = *(USHORT *)(mi + 0x14);
+        md.phys = *(ULONG *)(mi + 0x28);
+        md.attr_vga = (attr & 0x20) ? 0 : 1;
+        pitch = *(USHORT *)(mi + 0x10);
+        if (md.w < 640 || md.h < 480) continue;
+        if ((attr & 0x80) && md.phys && dx->access != 2) {
+            if (dx->vbever >= 0x300 && *(USHORT *)(mi + 0x32)) pitch = *(USHORT *)(mi + 0x32);
+        } else {
+            /* no linear frame buffer (VBE 1.2, ISA/VL-Bus cards, or
+               WinVbe.Access=2): window A or B at A000h, writable */
+            UCHAR wa = mi[2], wb = mi[3];
+            USHORT gran = *(USHORT *)(mi + 4), wsz = *(USHORT *)(mi + 6);
+            if (dx->access == 1 || (attr & 0x40)) continue;
+            if ((wa & 5) == 5 && *(USHORT *)(mi + 8) == 0xA000) md.win = 0;
+            else if ((wb & 5) == 5 && *(USHORT *)(mi + 10) == 0xA000) md.win = 1;
+            else continue;
+            if (wsz > 64) wsz = 64;
+            if (!gran || !wsz || gran > wsz || (64 % gran)) continue;
+            md.banked = 1;
+            md.gran_kb = gran;
+            md.winsz_kb = wsz;
+            md.phys = 0xA0000;
+        }
+        if (bpp == 8 && model == 4) {
+            md.bpp = 8; md.Bpp = 1;
+        } else if (model == 6 && (bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32)) {
+            const UCHAR *mk = (dx->vbever >= 0x300 && mi[0x36]) ? mi + 0x36 : mi + 0x1F;
+            md.rbits = mk[0]; md.rpos = mk[1]; md.gbits = mk[2]; md.gpos = mk[3];
+            md.bbits = mk[4]; md.bpos = mk[5];
+            if (bpp == 16 && md.gbits == 5) bpp = 15;
+            if (bpp == 15 && !md.rbits) { md.rbits = md.gbits = md.bbits = 5; md.rpos = 10; md.gpos = 5; }
+            if (bpp == 16 && !md.rbits) { md.rbits = md.bbits = 5; md.gbits = 6; md.rpos = 11; md.gpos = 5; }
+            if (bpp >= 24 && !md.rbits) { md.rbits = md.gbits = md.bbits = 8; md.rpos = 16; md.gpos = 8; }
+            md.bpp = bpp; md.Bpp = (UCHAR)((bpp + 7) / 8);
+        } else
+            continue;
+        if (snb) {
+            /* The OEM triplet must use the same linear aperture as the
+               original modes and the expected 8/16/32-bit packing. */
+            if (md.w != dx->edid_w || md.h != dx->edid_h || md.banked ||
+                i >= 3 || md.bpp != (8U << i) || pitch < (ULONG)md.w * md.Bpp) continue;
+            for (j = 0; j < dx->nmodes; j++)
+                if (!dx->modes[j].snb && !dx->modes[j].banked && dx->modes[j].phys == md.phys) break;
+            if (j == dx->nmodes) continue;
+            md.snb = 1;
+        }
+        if (!pitch) pitch = md.w * md.Bpp;
+        md.pitch = pitch;
+        if (dx->memkb && (pitch * md.h + 1023) / 1024 > dx->memkb) continue;
+        for (j = 0; j < dx->nmodes; j++)
+            if (dx->modes[j].w == md.w && dx->modes[j].h == md.h && dx->modes[j].bpp == md.bpp) break;
+        md.hzmask = snb ? 1 : hz_mask(dx, &md);
+        if (j < dx->nmodes) {
+            /* the same mode with a linear frame buffer is better */
+            if (!dx->modes[j].banked || md.banked) continue;
+            dx->modes[j] = md;
+        } else
+            dx->modes[dx->nmodes++] = md;
+        dbg(" mode %x %ux%ux%u pitch=%u %s=%x gran=%uK hz=%x\n", md.vbe, md.w, md.h, md.bpp, md.pitch,
+            md.banked ? "window" : "lfb", md.phys, md.gran_kb, md.hzmask);
+    }
+}
+
+#ifdef _X86_
+static void patch_snb(DEVEXT *dx)
+{
+    const WCHAR *p = dx->patchcmd;
+    const char *error;
+    char *r = dx->patchres;
+    int rs = sizeof(dx->patchres), was_emu = dx->use_emu;
+    USHORT modes[3];
+    ULONG i, before = dx->nmodes;
+    UCHAR *rom;
+
+    if (!snb_mobile(intel_display_device(dx))) {
+        sfmt(r, rs, "Sandy Bridge: no Intel mobile display adapter");
+        return;
+    }
+    if (!dx->edid_ok || dx->edtm.src != 1) {
+        sfmt(r, rs, "Sandy Bridge: no native EDID timing");
+        return;
+    }
+    while (*p == ' ') p++;
+    if (*p == '/') p++;
+    if (!wmatch(&p, "AUTO")) goto bad_cmd;
+    while (*p == ' ') p++;
+    if (*p) {
+        if (wtoi(&p) != dx->edid_w || wtoi(&p) != dx->edid_h) goto bad_cmd;
+        while (*p == ' ') p++;
+        if (*p) goto bad_cmd;
+    }
+    for (i = 0; i < before; i++) {
+        if (dx->modes[i].w == dx->edid_w && dx->modes[i].h == dx->edid_h) {
+            sfmt(r, rs, "Sandy Bridge: %ux%u already available", dx->edid_w, dx->edid_h);
+            return;
+        }
+    }
+    if (!emu_start(dx, "Sandy Bridge OEM mode")) {
+        sfmt(r, rs, "Sandy Bridge: x86 emulator disabled or unavailable");
+        return;
+    }
+    rom = emu_copy_vbios(dx->emu);
+    error = rom ? snb_add_mode(rom, dx->edid, modes) : "cannot copy video BIOS";
+    if (!error) {
+        modes[1] = modes[0] + 1;
+        modes[2] = modes[0] + 2;
+        for (i = 0; i < before; i++)
+            if (dx->modes[i].vbe >= modes[0] && dx->modes[i].vbe <= modes[2]) break;
+        if (i == before) gather_modes(dx, modes, 3, 1);
+        if (dx->nmodes > before) {
+            /* Leave normal modes on their original path until selection. */
+            dx->use_emu = was_emu;
+            sfmt(r, rs, "Sandy Bridge: %ux%u added (x86 emulator)", dx->edid_w, dx->edid_h);
+            return;
+        }
+        error = "VBE did not accept the native mode";
+    }
+    emu_drop_vbios(dx->emu);
+    dx->use_emu = was_emu;
+    sfmt(r, rs, "Sandy Bridge: %s", error);
+    return;
+bad_cmd:
+    sfmt(r, rs, "Sandy Bridge: use AUTO for the native EDID mode");
+}
+#endif
+
 static void gather(DEVEXT *dx)
 {
-    UCHAR vi[512], mi[256];
+    UCHAR vi[512];
     USHORT list[256];
     ULONG nlist = 0, i;
     RM r;
     ULONG lp;
-    int vbe_ok;
+    int vbe_ok, snb = 0;
 
     if (dx->gathered) return;
 #ifdef _X86_
@@ -844,8 +1008,7 @@ static void gather(DEVEXT *dx)
     emu_probe(dx);
 #endif
     read_edid(dx);
-    patch915(dx);
-    dbg("915 patch: %s\n", dx->patchres);
+    patch915(dx, &snb);
 
 #ifdef _X86_
     if (dx->int10_mode == 2) emu_start(dx, "WinVbe.Int10 = 2");
@@ -901,72 +1064,11 @@ static void gather(DEVEXT *dx)
         }
     }
     dx->nmodes = 0;
-    for (i = 0; i < nlist && dx->nmodes < WVB_MAXMODES; i++) {
-        MODE md;
-        USHORT attr;
-        UCHAR bpp, model;
-        ULONG j, pitch;
-        memset(mi, 0, sizeof(mi));
-        memset(&r, 0, sizeof(r));
-        r.eax = 0x4F01; r.ecx = list[i]; r.usebuf = 1;
-        if (!int10(dx, &r, mi, 0, 256) || (USHORT)r.eax != 0x004F) continue;
-        attr = *(USHORT *)mi;
-        bpp = mi[0x19]; model = mi[0x1B];
-        if ((attr & 0x11) != 0x11) continue;          /* supported, graphics */
-        memset(&md, 0, sizeof(md));
-        md.vbe = list[i];
-        md.w = *(USHORT *)(mi + 0x12);
-        md.h = *(USHORT *)(mi + 0x14);
-        md.phys = *(ULONG *)(mi + 0x28);
-        md.attr_vga = (attr & 0x20) ? 0 : 1;
-        pitch = *(USHORT *)(mi + 0x10);
-        if (md.w < 640 || md.h < 480) continue;
-        if ((attr & 0x80) && md.phys && dx->access != 2) {
-            if (dx->vbever >= 0x300 && *(USHORT *)(mi + 0x32)) pitch = *(USHORT *)(mi + 0x32);
-        } else {
-            /* no linear frame buffer (VBE 1.2, ISA/VL-Bus cards, or
-               WinVbe.Access=2): window A or B at A000h, writable */
-            UCHAR wa = mi[2], wb = mi[3];
-            USHORT gran = *(USHORT *)(mi + 4), wsz = *(USHORT *)(mi + 6);
-            if (dx->access == 1 || (attr & 0x40)) continue;
-            if ((wa & 5) == 5 && *(USHORT *)(mi + 8) == 0xA000) md.win = 0;
-            else if ((wb & 5) == 5 && *(USHORT *)(mi + 10) == 0xA000) md.win = 1;
-            else continue;
-            if (wsz > 64) wsz = 64;
-            if (!gran || !wsz || gran > wsz || (64 % gran)) continue;
-            md.banked = 1;
-            md.gran_kb = gran;
-            md.winsz_kb = wsz;
-            md.phys = 0xA0000;
-        }
-        if (bpp == 8 && model == 4) {
-            md.bpp = 8; md.Bpp = 1;
-        } else if (model == 6 && (bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32)) {
-            const UCHAR *mk = (dx->vbever >= 0x300 && mi[0x36]) ? mi + 0x36 : mi + 0x1F;
-            md.rbits = mk[0]; md.rpos = mk[1]; md.gbits = mk[2]; md.gpos = mk[3];
-            md.bbits = mk[4]; md.bpos = mk[5];
-            if (bpp == 16 && md.gbits == 5) bpp = 15;
-            if (bpp == 15 && !md.rbits) { md.rbits = md.gbits = md.bbits = 5; md.rpos = 10; md.gpos = 5; }
-            if (bpp == 16 && !md.rbits) { md.rbits = md.bbits = 5; md.gbits = 6; md.rpos = 11; md.gpos = 5; }
-            if (bpp >= 24 && !md.rbits) { md.rbits = md.gbits = md.bbits = 8; md.rpos = 16; md.gpos = 8; }
-            md.bpp = bpp; md.Bpp = (UCHAR)((bpp + 7) / 8);
-        } else
-            continue;
-        if (!pitch) pitch = md.w * md.Bpp;
-        md.pitch = pitch;
-        if (dx->memkb && (pitch * md.h + 1023) / 1024 > dx->memkb) continue;
-        for (j = 0; j < dx->nmodes; j++)
-            if (dx->modes[j].w == md.w && dx->modes[j].h == md.h && dx->modes[j].bpp == md.bpp) break;
-        md.hzmask = hz_mask(dx, &md);
-        if (j < dx->nmodes) {
-            /* the same mode with a linear frame buffer is better */
-            if (!dx->modes[j].banked || md.banked) continue;
-            dx->modes[j] = md;
-        } else
-            dx->modes[dx->nmodes++] = md;
-        dbg(" mode %x %ux%ux%u pitch=%u %s=%x gran=%uK hz=%x\n", md.vbe, md.w, md.h, md.bpp, md.pitch,
-            md.banked ? "window" : "lfb", md.phys, md.gran_kb, md.hzmask);
-    }
+    gather_modes(dx, list, nlist, 0);
+#ifdef _X86_
+    if (snb) patch_snb(dx);
+#endif
+    dbg("915 patch: %s\n", dx->patchres);
     /* Bochs/QEMU/VirtualBox (DISPI): the adapter sets any size, so offer
        the monitor's native size and the common large ones the BIOS list
        stops short of (ultrawide 21:9 and 32:9, 4K, 5K, 8K) */
@@ -1240,6 +1342,17 @@ static int set_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
 {
     if (dx->modes[idx].dispi)                   /* a size the BIOS does not list */
         return dispi_mode(dx, idx, hzi, noclear);
+#ifdef _X86_
+    if (dx->modes[idx].snb) {
+        if (hzi != 0) return 0;
+        if (!dx->use_emu) {
+            if (!emu_start(dx, "Sandy Bridge OEM mode selected")) return 0;
+            if (set_mode1(dx, idx, hzi, noclear)) { dx->reposted = 0; return 1; }
+            dx->use_emu = 0;
+            return 0;
+        }
+    }
+#endif
     if (!set_mode1(dx, idx, hzi, noclear)) {
 #ifdef _X86_
         /* the mode set of a BIOS that fails in virtual 8086 mode */
