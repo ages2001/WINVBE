@@ -40,10 +40,11 @@ cp test/gditest.exe bin/GDITEST.EXE
 cp patch/obj/915patch.exe bin/915PATCH.EXE
 cp patch/obj/915patch.vxd bin/915PATCH.VXD
 cp vxd/obj/winvbe.386 bin/WINVBE.386
-mkdir -p bin/NT/I386/NT3X bin/NT/I386/NT4-XP bin/NT/AMD64
+mkdir -p bin/NT/I386/NT3X bin/NT/I386/NT4 bin/NT/I386/2KXP bin/NT/AMD64
 cp nt/obj/i386/winvbe.sys nt/obj/i386/winvbecf.exe bin/NT/I386/NT3X/
 cp nt/obj/i386/winvbe3.dll bin/NT/I386/NT3X/winvbe.dll
-cp nt/obj/i386/winvbe.sys nt/obj/i386/winvbe.dll nt/obj/i386/winvbecf.exe bin/NT/I386/NT4-XP/
+cp nt/obj/i386/winvbe.sys nt/obj/i386/winvbe.dll nt/obj/i386/winvbecf.exe bin/NT/I386/NT4/
+cp nt/obj/i386/2kxp/winvbe.sys nt/obj/i386/winvbe.dll nt/obj/i386/winvbecf.exe bin/NT/I386/2KXP/
 cp nt/obj/amd64/winvbe.sys nt/obj/amd64/winvbe.dll nt/obj/amd64/winvbecf.exe bin/NT/AMD64/
 mkdir -p bin/NONPNP/I386 bin/NONPNP/AMD64
 cp nt/obj/i386/vga.sys bin/NONPNP/I386/

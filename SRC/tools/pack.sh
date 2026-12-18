@@ -37,17 +37,20 @@ mkdir -p $ST/WIN2X $ST/WIN1X
 cp bin/WIN2X/WINVBE.DRV bin/WIN2X/WINVBE.LGO bin/WIN2X/WINVBECF.EXE dist/WIN2X/PREP2X.BAT msfiles/WIN2X/* $ST/WIN2X/
 cp bin/WIN1X/WINVBE.DRV bin/WIN1X/WINVBE.LGO bin/WIN1X/WINVBECF.EXE dist/WIN1X/PATCH1X.BAT $ST/WIN1X/
 # Windows NT: 3.1/3.5/3.51 (NT\I386\NT3X), 4.0 non-PnP (NT\I386\NT4),
-# 2000/XP/2003 PnP (NT\I386\2KXP), x64 (NT\AMD64).  NT4 and 2KXP share the
-# same binaries - only the INF differs (NT 4.0 is not Plug and Play).
+# 2000/XP/2003 PnP (NT\I386\2KXP), x64 (NT\AMD64). NT4 and 2KXP use
+# different miniports and INFs but share WINVBE.DLL and WINVBECF.EXE.
 mkdir -p $ST/NT/I386/NT3X $ST/NT/I386/NT4 $ST/NT/I386/2KXP $ST/NT/AMD64
 python3 nt/inf/mkinfnt.py $ST
 for f in WINVBE.SYS WINVBE.DLL WINVBECF.EXE; do
   l=$(echo $f | tr A-Z a-z)
   cp bin/NT/I386/NT3X/$l $ST/NT/I386/NT3X/$f
-  cp bin/NT/I386/NT4-XP/$l $ST/NT/I386/NT4/$f
-  cp bin/NT/I386/NT4-XP/$l $ST/NT/I386/2KXP/$f
+  cp bin/NT/I386/NT4/$l $ST/NT/I386/NT4/$f
+  cp bin/NT/I386/2KXP/$l $ST/NT/I386/2KXP/$f
   cp bin/NT/AMD64/$l $ST/NT/AMD64/$f
 done
+python3 nt/tools/chkimp.py $ST/NT/I386/NT3X/WINVBE.SYS
+python3 nt/tools/chkimp.py $ST/NT/I386/NT4/WINVBE.SYS
+python3 nt/tools/chkimp.py --pnp $ST/NT/I386/2KXP/WINVBE.SYS
 # the OpenGL ICD (32-bit; on x64 for 32-bit programs) into both NT4 and 2KXP
 cp bin/WVBGL32.DLL bin/WVBGLX.DLL bin/WVBGLS.DLL $ST/NT/I386/NT4/
 cp bin/WVBGL32.DLL bin/WVBGLX.DLL bin/WVBGLS.DLL $ST/NT/I386/2KXP/

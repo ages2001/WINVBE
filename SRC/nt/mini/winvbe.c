@@ -149,12 +149,15 @@ typedef struct {
     UCHAR  reposted;            /* video BIOS initialization tried after a failed mode set */
     UCHAR  pci_ok;              /* pcicfg holds the PCI header from the start */
     ULONG  pcicfg[16];
-    /* VideoPortGet/SetBusData, looked up at run time: NT 3.1's VIDEOPRT.SYS
-       does not have them (an import would keep WINVBE.SYS from loading) */
+    /* Only the x86 PnP build can import the PCI routines directly. */
     ULONG  (NTAPI *getbus)(PVOID, BUS_DATA_TYPE, ULONG, PVOID, ULONG, ULONG);
     ULONG  (NTAPI *setbus)(PVOID, BUS_DATA_TYPE, ULONG, PVOID, ULONG, ULONG);
     ULONG  adapter_power;       /* VIDEO_POWER_STATE of the adapter */
     ULONG  monitor_power;
+#ifdef WVB_PNP_X86
+    USHORT panel_output;        /* BIOS output selection after a successful mode set */
+    UCHAR  resume_pending;      /* consume on the first mode set back in D0 */
+#endif
     ULONG  refresh_cfg;         /* WinVbe.Refresh: 0 = auto */
     ULONG  dac8;
     ULONG  refpol;              /* WinVbe.Refresh: 0 monitor (EDID), 1 all, 2 60 Hz */
@@ -1179,9 +1182,11 @@ fallback:
 static void repost(DEVEXT *dx);
 static int set_mode1(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear);
 
-/* PCI header of the adapter (Windows 2000 and later): kept from the start
-   and written back when a stand by (S3) has reset it - the adapter stays
-   in D0, so nobody else restores its BARs and command register */
+#ifdef WVB_PNP_X86
+#include "snb_resume.h"
+#endif
+
+/* Keep the initial PCI header in case stand by resets the adapter. */
 static void pci_save(DEVEXT *dx)
 {
     if (dx->level < 50 || !dx->getbus || !dx->setbus) return;
@@ -1195,6 +1200,9 @@ static int pci_restore(DEVEXT *dx)
     ULONG now[16];
     if (!dx->pci_ok) return 0;
     if (dx->getbus(dx, PCIConfiguration, 0, now, 0, 64) != 64) return 0;
+#ifdef WVB_PNP_X86
+    if (snb_display(dx->pcicfg)) return snb_restore_pci(dx, now);
+#endif
     if (!memcmp(&now[4], &dx->pcicfg[4], 6 * 4) && (now[1] & 7) == (dx->pcicfg[1] & 7)) return 0;
     dbg("PCI header restored (BAR0 %x -> %x, command %x -> %x)\n", now[4], dx->pcicfg[4],
         now[1] & 0xFFFF, dx->pcicfg[1] & 0xFFFF);
@@ -1236,7 +1244,7 @@ static int dispi_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
     return 1;
 }
 
-static int set_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
+static int apply_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
 {
     if (dx->modes[idx].dispi)                   /* a size the BIOS does not list */
         return dispi_mode(dx, idx, hzi, noclear);
@@ -1258,6 +1266,18 @@ static int set_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
         return dispi_mode(dx, idx, hzi, noclear);
     }
     dx->reposted = 0;
+    return 1;
+}
+
+static int set_mode(DEVEXT *dx, ULONG idx, ULONG hzi, int noclear)
+{
+#ifdef WVB_PNP_X86
+    snb_before_mode(dx);
+#endif
+    if (!apply_mode(dx, idx, hzi, noclear)) return 0;
+#ifdef WVB_PNP_X86
+    snb_after_mode(dx);
+#endif
     return 1;
 }
 
@@ -1963,6 +1983,9 @@ static VP_STATUS NTAPI FindAdapter(PVOID hw, PVOID ctx, PWSTR arg, PVIDEO_PORT_C
 #endif
     }
 
+#ifdef WVB_PNP_X86
+    snb_probe(dx);
+#endif
 #ifdef VGAREPL
     /* the VGA.SYS replacement draws with a display driver of Windows
        itself instead of VGA.DLL (planar 640x480 in 16 colours) */
@@ -1991,6 +2014,9 @@ static VP_STATUS NTAPI FindAdapter(PVOID hw, PVOID ctx, PWSTR arg, PVIDEO_PORT_C
 
 static BOOLEAN NTAPI Initialize(PVOID hw)
 {
+#ifdef WVB_PNP_X86
+    snb_probe(hw);              /* PCI configuration may not have been ready in FindAdapter */
+#endif
     return TRUE;
 }
 
@@ -2098,6 +2124,9 @@ static VP_STATUS NTAPI GetPowerState(PVOID hw, ULONG id, PVIDEO_POWER_MANAGEMENT
     ULONG st = pm->PowerState;
     dbg("get power %x %u\n", id, st);
     if (id == DISPLAY_ADAPTER_HW_ID) {
+#ifdef WVB_PNP_X86
+        if (snb_sleep(dx, st)) return NO_ERROR;
+#endif
         /* as Microsoft's VGA miniport: the adapter stays powered in stand by
            (the system keeps it in D0); hibernation and shut down are fine */
         return st == VideoPowerOn || st == VideoPowerHibernate || st == VideoPowerShutdown ?
@@ -2118,6 +2147,9 @@ static VP_STATUS NTAPI SetPowerState(PVOID hw, ULONG id, PVIDEO_POWER_MANAGEMENT
     dbg("power %x -> %u\n", id, st);
     if (id == DISPLAY_ADAPTER_HW_ID) {
         if (st != VideoPowerOn && dx->adapter_power == VideoPowerOn) {
+#ifdef WVB_PNP_X86
+            dx->resume_pending = snb_sleep(dx, st);
+#endif
             /* leaving D0: the video BIOS may be run again (POST) on the way
                back; the mode is set again by the display driver */
             dx->mode_set = 0;
