@@ -296,8 +296,8 @@ NT\I386\NT3X\    NT 3.1, 3.5, 3.51: WINVBE.SYS, WINVBE.DLL, WINVBECF.EXE,
 NT\I386\NT4\     NT 4.0 (not Plug and Play): WINVBE.SYS, WINVBE.DLL,
                  WINVBECF.EXE, WVBGL32.DLL (OpenGL ICD, with WVBGLS.DLL
                  and WVBGLX.DLL), WINVBE.INF (Display Type / Have Disk)
-NT\I386\2KXP\  2000, XP, Server 2003 (Plug and Play): the same files,
-                 WINVBE.INF with per-vendor PCI matches (Intel, AMD, nVidia, S3)
+NT\I386\2KXP\    2000, XP, Server 2003 (Plug and Play) with a dedicated
+                 WINVBE.SYS and per-vendor PCI matches in WINVBE.INF
 NT\AMD64\        XP / Server 2003 x64: the same files, 64 bit; WVBGL32.DLL
                  is the 64-bit OpenGL ICD, WVBGL32W.DLL the 32-bit one
                  (installed as SysWOW64\WVBGL32.DLL, with WVBGLS.DLL and
@@ -923,6 +923,18 @@ patch. The Display control panel works as well.
   (POST) when it was switched off and, on Bochs/QEMU/VirtualBox adapters,
   sets the mode directly when the BIOS is not usable.
 
+On Intel HD Graphics 3000 (`8086:0126`, display class), the x86 PnP
+miniport also accepts adapter standby, suspend and off requests once it
+has saved the PCI configuration. Monitor power still follows VBE/PM.
+After a successful mode set the driver remembers the BIOS output selection.
+On the first mode set back in D0 it restores an internal-only selection
+if the BIOS lost it and the adapter still owns the same enabled I/O range.
+It leaves an existing selection alone.
+
+The original fix was tested on the internal LCD of a ThinkPad W520 under
+Windows 2000 SP4. Other laptops and external display configurations have
+not been tested. This change assumes working platform ACPI support.
+
 Registry values of the display features (the device key of the
 miniport: `Services\winvbe\Device0` on NT 3.x - 2000,
 `Control\Video\{...}\0000` on XP and later; WINVBECF writes them):
@@ -1296,6 +1308,16 @@ sh gl/build.sh x64       # gl/obj64/wvbgl32.dll (x64 ICD)
 sh test/build32.sh       # Win32 test programs
 sh hosttest/build.sh     # host unit tests (ASan/UBSan) for the drawing code
 sh tools/pack.sh         # the release archive WINVBE_v1.2.zip
+```
+
+For 32-bit Windows 2000, XP and Server 2003, use
+`nt/obj/i386/2kxp/winvbe.sys`. This build imports the video port PCI
+routines directly. NT 3.x and NT 4.0 use `nt/obj/i386/winvbe.sys`.
+To test the resume logic on the build host, run the following from `SRC`.
+
+```sh
+gcc -std=c99 -Wall -Wextra -o snbresumetest hosttest/snbresumetest.c
+./snbresumetest
 ```
 
 The OpenGL ICD is built from the Mesa 7.8.2 sources, which are not part of

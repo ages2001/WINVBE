@@ -20,6 +20,18 @@ x86_64-w64-mingw32-dlltool -d lib/win32k64.def -l $O/lib/libwin32k64.a
 python3 tools/mkld.py i686-w64-mingw32-ld $O/i386.x
 python3 tools/mkld.py x86_64-w64-mingw32-ld $O/amd64.x
 
+# All miniports of one architecture share the resources and BIOS code.
+build_miniport() {
+  obj=$1
+  sys=$2
+  shift 2
+  $CC $KFLAGS $AF "$@" -c mini/winvbe.c -o "$obj"
+  $LD -T $O/$A.x --subsystem native -e $ENT -shared --exclude-all-symbols --image-base 0x10000 --file-alignment 0x200 --section-alignment 0x200 \
+      --major-os-version 1 --minor-os-version 0 --major-subsystem-version 1 --minor-subsystem-version 0 \
+      "$obj" $O/$A/i915core.o $O/$A/minirc.o $EMUO $VPLIB -o "$sys"
+  python3 tools/pefix.py "$sys" nonpaged
+}
+
 KFLAGS="-O2 -fno-common -fno-zero-initialized-in-bss -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
  -mno-sse -mno-mmx -mno-stack-arg-probe -fno-builtin -Wall -Wno-unused-function -Wno-pointer-sign \
  -I$O/stub $XCFLAGS"
@@ -31,7 +43,6 @@ for A in i386 amd64; do
      VPLIB="-L$O/lib -lvideoprt64 -L/usr/x86_64-w64-mingw32/lib -lntoskrnl"; W32K="-L$O/lib -lwin32k64"; AF=-D_AMD64_=1; fi
 
   # miniport
-  $CC $KFLAGS $AF -c mini/winvbe.c -o $O/$A/mini.o
   $CC $KFLAGS $AF -c ../patch/i915core.c -o $O/$A/i915core.o
   # x86 emulator for video BIOS calls (libx86emu): 32-bit NT only, where
   # the BIOS otherwise runs in virtual 8086 mode
@@ -45,18 +56,16 @@ for A in i386 amd64; do
     EMUO="$EMUO $O/$A/emu10.o $($CC -print-libgcc-file-name)"
   fi
   ${CC%gcc}windres mini/winvbe.rc -o $O/$A/minirc.o
-  $LD -T $O/$A.x --subsystem native -e $ENT -shared --exclude-all-symbols --image-base 0x10000 --file-alignment 0x200 --section-alignment 0x200 \
-      --major-os-version 1 --minor-os-version 0 --major-subsystem-version 1 --minor-subsystem-version 0 \
-      $O/$A/mini.o $O/$A/i915core.o $O/$A/minirc.o $EMUO $VPLIB -o $O/$A/winvbe.sys
-  python3 tools/pefix.py $O/$A/winvbe.sys nonpaged
-  [ $A = i386 ] && python3 tools/chkimp.py $O/$A/winvbe.sys
-  # VGA.SYS replacement (one miniport with Windows' own display drivers)
-  $CC $KFLAGS $AF -DVGAREPL -c mini/winvbe.c -o $O/$A/vgarepl.o
-  $LD -T $O/$A.x --subsystem native -e $ENT -shared --exclude-all-symbols --image-base 0x10000 --file-alignment 0x200 --section-alignment 0x200 \
-      --major-os-version 1 --minor-os-version 0 --major-subsystem-version 1 --minor-subsystem-version 0 \
-      $O/$A/vgarepl.o $O/$A/i915core.o $O/$A/minirc.o $EMUO $VPLIB -o $O/$A/vga.sys
-  python3 tools/pefix.py $O/$A/vga.sys nonpaged
-  [ $A = i386 ] && python3 tools/chkimp.py $O/$A/vga.sys
+  build_miniport $O/$A/mini.o $O/$A/winvbe.sys
+  build_miniport $O/$A/vgarepl.o $O/$A/vga.sys -DVGAREPL
+  if [ $A = i386 ]; then
+    python3 tools/chkimp.py $O/$A/winvbe.sys
+    python3 tools/chkimp.py $O/$A/vga.sys
+    # Only the Windows 2000/XP/2003 PnP miniport imports the PCI routines.
+    mkdir -p $O/$A/2kxp
+    build_miniport $O/$A/pnp.o $O/$A/2kxp/winvbe.sys -DWVB_PNP_X86
+    python3 tools/chkimp.py --pnp $O/$A/2kxp/winvbe.sys
+  fi
 
   # display driver (kernel mode, NT 4.0 and later)
   $CC $KFLAGS $AF -c disp/winvbe.c -o $O/$A/disp.o
@@ -92,9 +101,9 @@ i686-w64-mingw32-gcc $CFGF -march=i386 -mtune=i686 -mno-stack-arg-probe -Wl,-e,_
 x86_64-w64-mingw32-windres cfg/winvbecf.rc -o $O/amd64/cfgrc.o
 x86_64-w64-mingw32-gcc $CFGF -Wl,-e,start -Wl,--subsystem,windows:5.02 \
     cfg/winvbecf.c $O/amd64/cfgrc.o -lkernel32 -luser32 -lgdi32 -ladvapi32 -o $O/amd64/winvbecf.exe
-ls -l $O/i386 $O/amd64 | grep -v "\.o$"
+ls -l $O/i386 $O/i386/2kxp $O/amd64 | grep -v "\.o$"
 # no Pentium Pro instructions in the i386 files (see -march above)
-for f in $O/i386/winvbe.sys $O/i386/vga.sys $O/i386/winvbe.dll $O/i386/winvbe3.dll $O/i386/winvbecf.exe; do
+for f in $O/i386/winvbe.sys $O/i386/2kxp/winvbe.sys $O/i386/vga.sys $O/i386/winvbe.dll $O/i386/winvbe3.dll $O/i386/winvbecf.exe; do
   if i686-w64-mingw32-objdump -d $f 2>/dev/null | grep -q -E '[[:space:]](cmov|fcomi|fucomi)'; then
     echo "$f: instructions the 386/486/Pentium do not have"; exit 1
   fi
